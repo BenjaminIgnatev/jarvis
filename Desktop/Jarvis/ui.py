@@ -76,6 +76,14 @@ class JarvisUI:
         r.minsize(700, 700)
         r.configure(bg=BG_COLOR)
 
+        # Window icon
+        try:
+            import os
+            ico = os.path.join(os.path.dirname(__file__), "jarvis.ico")
+            r.iconbitmap(ico)
+        except Exception:
+            pass
+
         # Fonts
         self._f_title  = tkfont.Font(family="Consolas", size=13, weight="bold")
         self._f_status = tkfont.Font(family="Consolas", size=11, weight="bold")
