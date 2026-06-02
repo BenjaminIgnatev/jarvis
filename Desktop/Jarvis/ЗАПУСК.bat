@@ -1,33 +1,19 @@
 @echo off
 chcp 65001 > nul
-title J.A.R.V.I.S.
-color 0B
 
-echo.
-echo  Запуск J.A.R.V.I.S....
-echo.
+set "JARVIS_DIR=%~dp0"
+set "PYTHONW=%LOCALAPPDATA%\Programs\Python\Python311\pythonw.exe"
 
-REM Try PATH first, then known install locations
-where python >nul 2>&1
-if %errorlevel% == 0 (
-    set PYTHON=python
-) else if exist "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" (
-    set PYTHON=%LOCALAPPDATA%\Programs\Python\Python311\python.exe
-) else if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
-    set PYTHON=%LOCALAPPDATA%\Programs\Python\Python312\python.exe
-) else if exist "%LOCALAPPDATA%\Programs\Python\Python310\python.exe" (
-    set PYTHON=%LOCALAPPDATA%\Programs\Python\Python310\python.exe
-) else (
-    echo  OSHIBKA: Python ne nayden!
-    echo  Zapustite USTANOVKA.bat
+if not exist "%PYTHONW%" (
+    set "PYTHONW=%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe"
+)
+if not exist "%PYTHONW%" (
+    set "PYTHONW=%LOCALAPPDATA%\Programs\Python\Python310\pythonw.exe"
+)
+if not exist "%PYTHONW%" (
+    echo Python не найден. Запустите УСТАНОВКА.bat
     pause
     exit /b 1
 )
 
-%PYTHON% main.py
-
-if %errorlevel% neq 0 (
-    echo.
-    echo  Oshibka zapuska. Proverite USTANOVKA.bat
-    pause
-)
+start "" "%PYTHONW%" "%JARVIS_DIR%main.py"

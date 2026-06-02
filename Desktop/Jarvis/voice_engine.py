@@ -4,6 +4,7 @@ Speech recognition (Google) + Text-to-speech (Edge TTS neural / pyttsx3 fallback
 """
 
 import asyncio
+import hashlib
 import io as _io
 import math
 import os
@@ -12,12 +13,13 @@ import re
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 import speech_recognition as sr
 
+import config as _cfg
 from config import (
     WAKE_WORDS, RECOGNITION_LANGUAGE,
-    TTS_VOICE, TTS_PITCH, TTS_RATE, TTS_VOLUME,
     MIC_ENERGY_THRESHOLD, MIC_DYNAMIC_THRESHOLD, MIC_PAUSE_THRESHOLD,
 )
 
@@ -46,6 +48,11 @@ class VoiceEngine:
         self._tts_queue = queue.Queue()
         self.voice_level = 0.0   # real-time amplitude 0.0–1.0, read by UI
 
+        # TTS audio cache directory
+        self._cache_dir = Path(__file__).parent / "tts_cache"
+        self._cache_dir.mkdir(exist_ok=True)
+        self._kokoro_lock = threading.Lock()
+
         # Init pygame audio
         try:
             import pygame
@@ -56,6 +63,9 @@ class VoiceEngine:
 
         # Start TTS worker thread
         threading.Thread(target=self._tts_worker, daemon=True, name="TTS").start()
+
+        # Pre-warm Kokoro so it's ready before the first speech call
+        threading.Thread(target=self._prewarm_kokoro, daemon=True, name="KokoroWarm").start()
 
     # ─── Public API ──────────────────────────────────────────────────────────
 
@@ -86,6 +96,32 @@ class VoiceEngine:
     def stop(self):
         self._stop = True
 
+    def clear_tts_cache(self):
+        """Delete all cached TTS audio files."""
+        deleted = 0
+        for f in self._cache_dir.glob("*.mp3"):
+            try:
+                f.unlink()
+                deleted += 1
+            except Exception:
+                pass
+        print(f"[TTS] Cache cleared: {deleted} files removed.")
+        return deleted
+
+    # ─── Kokoro pre-warm ─────────────────────────────────────────────────────
+
+    def _prewarm_kokoro(self):
+        """Download and cache Kokoro models at startup so first speech is instant."""
+        try:
+            with self._kokoro_lock:
+                if not hasattr(self, '_kokoro_pipeline'):
+                    from kokoro import KPipeline
+                    print("[TTS] Pre-warming Kokoro neural voice...")
+                    self._kokoro_pipeline = KPipeline(lang_code='b')
+                    print("[TTS] Kokoro ready.")
+        except Exception as e:
+            print(f"[TTS] Kokoro pre-warm failed: {e}")
+
     # ─── TTS worker ──────────────────────────────────────────────────────────
 
     def _tts_worker(self):
@@ -100,40 +136,78 @@ class VoiceEngine:
     def _speak_now(self, text: str):
         self._speaking = True
         self.on_status("speaking")
+        voice = _cfg.TTS_VOICE
+        # Kokoro voice IDs: bm_*, bf_*, am_*, af_*  — Edge TTS IDs look like en-GB-RyanNeural
+        use_kokoro = not ("-" in voice and voice.startswith("en"))
         try:
-            self._tts_edge(text)
+            if use_kokoro:
+                self._tts_kokoro(text, voice)
+            else:
+                self._tts_edge(text)
         except Exception as e:
-            print(f"[TTS] Edge-TTS failed ({type(e).__name__}) — switching to offline neural voice")
+            # Fallback to the other engine
+            print(f"[TTS] Primary TTS failed ({type(e).__name__}), trying fallback...")
             try:
-                self._tts_kokoro(text)
+                if use_kokoro:
+                    self._tts_edge(text)
+                else:
+                    self._tts_kokoro(text, "bm_george")
             except Exception as e2:
-                print(f"[TTS] Kokoro failed ({type(e2).__name__}) — falling back to system voice")
-                try:
-                    self._tts_david(text)
-                except Exception as e3:
-                    print(f"[TTS] All voices failed: {e3}")
-                    print(f"[JARVIS] {text}")
+                print(f"[TTS] Fallback TTS also failed ({type(e2).__name__}) — skipping audio")
         finally:
             self._speaking   = False
             self.voice_level = 0.0
             self.on_status("standby")
 
-    # ─── Edge TTS (online, neural) ────────────────────────────────────────────
+    # ─── Edge TTS cache helpers ───────────────────────────────────────────────
+
+    def _cache_key(self, text: str) -> Path:
+        """Return path to cached MP3 for this text + current voice settings."""
+        key = f"{_cfg.TTS_VOICE}|{_cfg.TTS_PITCH}|{_cfg.TTS_RATE}|{_cfg.TTS_VOLUME}|{text}"
+        h = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        return self._cache_dir / f"{h}.mp3"
+
+    def _play_mp3(self, path: str):
+        """Play an MP3 file via pygame with animated voice level."""
+        import pygame
+        pygame.mixer.music.load(path)
+        pygame.mixer.music.play()
+        _t0 = time.time()
+        while pygame.mixer.music.get_busy():
+            _e = time.time() - _t0
+            self.voice_level = min(1.0,
+                0.40 * abs(math.sin(_e * 4.5)) +
+                0.35 * abs(math.sin(_e * 2.3 + 0.8)) +
+                0.25 * abs(math.sin(_e * 7.1 + 1.5))
+            )
+            pygame.time.wait(7)
+
+    # ─── Edge TTS (online, neural + offline cache) ────────────────────────────
 
     def _tts_edge(self, text: str):
         """
         Microsoft Edge TTS — en-GB-RyanNeural, British male.
-        Retries once on network error.
+        Audio is cached to disk on first use; subsequent calls play from cache
+        without any network connection.
         """
-        import edge_tts, pygame
+        cache_file = self._cache_key(text)
 
-        async def _generate(attempt: int) -> bytes:
+        # ── Cache hit: play instantly, no network needed ──────────────────────
+        if cache_file.exists():
+            print(f"[TTS] Cache hit → {cache_file.name}")
+            self._play_mp3(str(cache_file))
+            return
+
+        # ── Cache miss: fetch from Edge TTS, save, then play ─────────────────
+        import edge_tts
+
+        async def _generate() -> bytes:
             communicate = edge_tts.Communicate(
                 text,
-                TTS_VOICE,
-                pitch=TTS_PITCH,
-                rate=TTS_RATE,
-                volume=TTS_VOLUME,
+                _cfg.TTS_VOICE,
+                pitch=_cfg.TTS_PITCH,
+                rate=_cfg.TTS_RATE,
+                volume=_cfg.TTS_VOLUME,
             )
             data = b""
             async for chunk in communicate.stream():
@@ -146,35 +220,17 @@ class VoiceEngine:
             try:
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
-                audio_bytes = loop.run_until_complete(_generate(attempt))
+                audio_bytes = loop.run_until_complete(_generate())
                 loop.close()
 
                 if not audio_bytes:
                     raise ValueError("Edge-TTS returned empty audio")
 
-                # Save to temp MP3 and play via pygame
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
-                tmp.write(audio_bytes)
-                tmp.close()
+                # Save to cache
+                cache_file.write_bytes(audio_bytes)
+                print(f"[TTS] Cached → {cache_file.name}")
 
-                try:
-                    pygame.mixer.music.load(tmp.name)
-                    pygame.mixer.music.play()
-                    _t0 = time.time()
-                    while pygame.mixer.music.get_busy():
-                        _e = time.time() - _t0
-                        # speech-like amplitude: mix of syllable + word + phoneme rhythms
-                        self.voice_level = min(1.0,
-                            0.40 * abs(math.sin(_e * 4.5)) +
-                            0.35 * abs(math.sin(_e * 2.3 + 0.8)) +
-                            0.25 * abs(math.sin(_e * 7.1 + 1.5))
-                        )
-                        pygame.time.wait(7)
-                finally:
-                    try:
-                        os.unlink(tmp.name)
-                    except Exception:
-                        pass
+                self._play_mp3(str(cache_file))
                 return  # success
 
             except Exception as e:
@@ -183,11 +239,11 @@ class VoiceEngine:
                     print(f"[TTS] Edge attempt 1 failed ({type(e).__name__}), retrying...")
                     time.sleep(0.5)
 
-        raise last_exc  # both attempts failed → trigger fallback
+        raise last_exc  # both attempts failed → trigger Kokoro fallback
 
     # ─── Offline neural TTS: Kokoro (British male — bm_george) ──────────────
 
-    def _tts_kokoro(self, text: str):
+    def _tts_kokoro(self, text: str, voice: str = "bm_george"):
         """
         Fully offline neural TTS via Kokoro.
         Voice: bm_george — British male, closest to movie Jarvis quality.
@@ -198,22 +254,23 @@ class VoiceEngine:
         import numpy as np
         import pygame
 
-        # Lazy-load pipeline (cached after first call)
-        if not hasattr(self, '_kokoro_pipeline'):
-            try:
-                from kokoro import KPipeline
-            except ImportError:
-                raise RuntimeError(
-                    "Kokoro not installed. Run: pip install kokoro soundfile"
-                )
-            print("[TTS] Initialising Kokoro offline neural voice "
-                  "(first run downloads ~300 MB — please wait)...")
-            self._kokoro_pipeline = KPipeline(lang_code='b')  # British English
-            print("[TTS] Kokoro offline voice ready.")
+        # Lazy-load pipeline (cached after first call, thread-safe)
+        with self._kokoro_lock:
+            if not hasattr(self, '_kokoro_pipeline'):
+                try:
+                    from kokoro import KPipeline
+                except ImportError:
+                    raise RuntimeError(
+                        "Kokoro not installed. Run: pip install kokoro soundfile"
+                    )
+                print("[TTS] Initialising Kokoro offline neural voice "
+                      "(first run downloads ~300 MB — please wait)...")
+                self._kokoro_pipeline = KPipeline(lang_code='b')  # British English
+                print("[TTS] Kokoro offline voice ready.")
 
         # Synthesise
         chunks = []
-        for _, _, audio in self._kokoro_pipeline(text, voice='bm_george', speed=0.95):
+        for _, _, audio in self._kokoro_pipeline(text, voice=voice, speed=0.95):
             chunks.append(audio)
 
         if not chunks:
@@ -329,20 +386,20 @@ class VoiceEngine:
                     # Recognise
                     try:
                         text = self.recognizer.recognize_google(
-                            audio, language=RECOGNITION_LANGUAGE
+                            audio, language=_cfg.RECOGNITION_LANGUAGE
                         ).lower()
                     except (sr.UnknownValueError, sr.RequestError):
                         continue
 
                     # Wake word check
-                    if any(w in text for w in WAKE_WORDS):
+                    if any(w in text for w in _cfg.WAKE_WORDS):
                         self.on_wake_word()
                         print(f"[Voice] Wake word detected in: {text!r}")
 
                         # Check if the command was spoken in the SAME phrase as the wake word
                         # e.g. "Джарвис открой YouTube" → command = "открой YouTube"
                         inline_command = text
-                        for w in WAKE_WORDS:
+                        for w in _cfg.WAKE_WORDS:
                             inline_command = inline_command.replace(w, "").strip(" ,.")
 
                         if inline_command:
@@ -357,7 +414,7 @@ class VoiceEngine:
                                     mic, timeout=5, phrase_time_limit=20
                                 )
                                 command = self.recognizer.recognize_google(
-                                    cmd_audio, language=RECOGNITION_LANGUAGE
+                                    cmd_audio, language=_cfg.RECOGNITION_LANGUAGE
                                 )
                                 if command.strip():
                                     print(f"[Voice] Command: {command}")

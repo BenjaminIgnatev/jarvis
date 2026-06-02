@@ -12,13 +12,18 @@ import threading
 import time
 import datetime
 import tkinter as tk
-from tkinter import simpledialog, messagebox
 from pathlib import Path
+
+# Always log to file so errors are visible when running via pythonw (no console)
+_log_path = Path(__file__).parent / "jarvis.log"
+_log = open(_log_path, "w", encoding="utf-8", buffering=1)
+sys.stdout = _log
+sys.stderr = _log
 
 # ─── ensure project dir on path ──────────────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
-from config import ANTHROPIC_API_KEY, WINDOW_WIDTH, WINDOW_HEIGHT
+from config import WINDOW_WIDTH, WINDOW_HEIGHT
 from ui import JarvisUI
 from voice_engine import VoiceEngine
 from jarvis_core import JarvisCore
@@ -43,20 +48,8 @@ class Jarvis:
             on_settings=self.open_settings,
         )
 
-        # ── API key ───────────────────────────────────────────────────────────
-        self.api_key = ANTHROPIC_API_KEY or self._ask_api_key()
-        if not self.api_key:
-            messagebox.showerror(
-                "J.A.R.V.I.S.",
-                "API ключ не указан.\n\n"
-                "Получите ключ на console.anthropic.com\n"
-                "и сохраните его в файл api_key.txt рядом с main.py"
-            )
-            sys.exit(1)
-
         # ── Core ──────────────────────────────────────────────────────────────
         self.core = JarvisCore(
-            api_key=self.api_key,
             on_status=self._on_core_status,
             on_tool_use=self._on_tool_use,
         )
@@ -78,19 +71,6 @@ class Jarvis:
         self.root.after(800, self._startup)
 
     # ─── Startup ─────────────────────────────────────────────────────────────
-
-    def _ask_api_key(self) -> str:
-        key = simpledialog.askstring(
-            "J.A.R.V.I.S. — Настройка",
-            "Введите Anthropic API ключ:\n(console.anthropic.com → API Keys)",
-            show="*",
-            parent=self.root,
-        )
-        if key and key.strip():
-            key = key.strip()
-            Path(__file__).parent.joinpath("api_key.txt").write_text(key)
-            return key
-        return ""
 
     def _startup(self):
 
@@ -125,7 +105,6 @@ class Jarvis:
             daemon=True,
             name="VoiceLoop"
         ).start()
-        # Don't force "standby" here — listen_loop sets it when not speaking
 
     # ─── Command handling ─────────────────────────────────────────────────────
 
@@ -207,13 +186,15 @@ class Jarvis:
 
     def open_settings(self):
         def on_save(data):
-            # Update voice engine thresholds live
             import config
+            from openai import OpenAI
+            # Update voice engine thresholds live
             self.voice.recognizer.energy_threshold         = config.MIC_ENERGY_THRESHOLD
             self.voice.recognizer.dynamic_energy_threshold = config.MIC_DYNAMIC_THRESHOLD
             self.voice.recognizer.pause_threshold          = config.MIC_PAUSE_THRESHOLD
-            # Update Claude model
-            self.core.client = __import__('anthropic').Anthropic(api_key=config.ANTHROPIC_API_KEY)
+            # Update Ollama client and model
+            self.core.client = OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
+            self.core.model  = config.OLLAMA_MODEL
             self.ui.log("Settings saved and applied, sir.", "system")
 
         SettingsDialog(self.root, on_save=on_save)

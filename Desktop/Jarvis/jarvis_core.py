@@ -1,16 +1,16 @@
 """
-J.A.R.V.I.S. Core — Claude API integration with tool calling.
+J.A.R.V.I.S. Core — Ollama local LLM integration with tool calling.
 """
 
 import json
-import anthropic
+from openai import OpenAI
 import system_tools
-from config import ANTHROPIC_API_KEY, SYSTEM_PROMPT, CLAUDE_MODEL
+from config import OLLAMA_BASE_URL, OLLAMA_MODEL, SYSTEM_PROMPT
 
 
-# ─── Tool definitions for Claude ─────────────────────────────────────────────
+# ─── Tool definitions (Anthropic schema format, converted to OpenAI below) ────
 
-TOOLS = [
+_TOOLS_RAW = [
     {
         "name": "open_application",
         "description": "Открыть приложение или программу на компьютере. Примеры: браузер, блокнот, калькулятор, spotify, discord, vs code.",
@@ -40,7 +40,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Поисковый запрос"},
-                "engine": {"type": "string", "description": "Поисковик: google, yandex, youtube, wikipedia", "default": "google"}
+                "engine": {"type": "string", "description": "Поисковик: google, yandex, youtube, wikipedia"}
             },
             "required": ["query"]
         }
@@ -102,7 +102,7 @@ TOOLS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "filename": {"type": "string", "description": "Имя файла (опционально, по умолчанию автоматическое)"}
+                "filename": {"type": "string", "description": "Имя файла (опционально)"}
             }
         }
     },
@@ -278,41 +278,57 @@ TOOLS = [
     },
 ]
 
+# Convert Anthropic schema format → OpenAI function calling format
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": t["name"],
+            "description": t["description"],
+            "parameters": t.get("input_schema", {"type": "object", "properties": {}}),
+        }
+    }
+    for t in _TOOLS_RAW
+]
+
 # Map tool names to functions
 TOOL_MAP = {
-    "open_application": system_tools.open_application,
-    "close_application": system_tools.close_application,
-    "search_web": system_tools.search_web,
-    "open_url": system_tools.open_url,
-    "get_system_info": system_tools.get_system_info,
+    "open_application":   system_tools.open_application,
+    "close_application":  system_tools.close_application,
+    "search_web":         system_tools.search_web,
+    "open_url":           system_tools.open_url,
+    "get_system_info":    system_tools.get_system_info,
     "get_running_processes": system_tools.get_running_processes,
-    "kill_process": system_tools.kill_process,
-    "run_shell_command": system_tools.run_shell_command,
-    "take_screenshot": system_tools.take_screenshot,
-    "list_files": system_tools.list_files,
-    "open_file": system_tools.open_file,
-    "create_file": system_tools.create_file,
-    "read_file": system_tools.read_file,
-    "set_volume": system_tools.set_volume,
-    "mute_volume": system_tools.mute_volume,
-    "get_weather": system_tools.get_weather,
-    "create_reminder": system_tools.create_reminder,
-    "type_text": system_tools.type_text,
-    "press_key": system_tools.press_key,
-    "get_clipboard": system_tools.get_clipboard,
-    "set_clipboard": system_tools.set_clipboard,
-    "shutdown_computer": system_tools.shutdown_computer,
-    "restart_computer": system_tools.restart_computer,
-    "cancel_shutdown": system_tools.cancel_shutdown,
-    "lock_computer": system_tools.lock_computer,
-    "get_screen_size": system_tools.get_screen_size,
+    "kill_process":       system_tools.kill_process,
+    "run_shell_command":  system_tools.run_shell_command,
+    "take_screenshot":    system_tools.take_screenshot,
+    "list_files":         system_tools.list_files,
+    "open_file":          system_tools.open_file,
+    "create_file":        system_tools.create_file,
+    "read_file":          system_tools.read_file,
+    "set_volume":         system_tools.set_volume,
+    "mute_volume":        system_tools.mute_volume,
+    "get_weather":        system_tools.get_weather,
+    "create_reminder":    system_tools.create_reminder,
+    "type_text":          system_tools.type_text,
+    "press_key":          system_tools.press_key,
+    "get_clipboard":      system_tools.get_clipboard,
+    "set_clipboard":      system_tools.set_clipboard,
+    "shutdown_computer":  system_tools.shutdown_computer,
+    "restart_computer":   system_tools.restart_computer,
+    "cancel_shutdown":    system_tools.cancel_shutdown,
+    "lock_computer":      system_tools.lock_computer,
+    "get_screen_size":    system_tools.get_screen_size,
 }
 
 
 class JarvisCore:
-    def __init__(self, api_key: str = None, on_status=None, on_tool_use=None):
-        self.api_key = api_key or ANTHROPIC_API_KEY
-        self.client = anthropic.Anthropic(api_key=self.api_key)
+    def __init__(self, on_status=None, on_tool_use=None):
+        self.client = OpenAI(
+            base_url=OLLAMA_BASE_URL,
+            api_key="ollama",  # required by openai library, unused by Ollama
+        )
+        self.model = OLLAMA_MODEL
         self.history = []
         self.on_status = on_status or (lambda s: None)
         self.on_tool_use = on_tool_use or (lambda n, r: None)
@@ -323,72 +339,71 @@ class JarvisCore:
         self.on_status("thinking")
 
         try:
-            response = self.client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=1024,
-                system=SYSTEM_PROMPT,
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "system", "content": SYSTEM_PROMPT}] + self.history,
                 tools=TOOLS,
-                messages=self.history,
             )
 
             # Tool use loop
-            while response.stop_reason == "tool_use":
-                tool_results = []
-                spoken_so_far = ""
+            while response.choices[0].finish_reason == "tool_calls":
+                msg = response.choices[0].message
 
-                for block in response.content:
-                    if hasattr(block, 'text'):
-                        spoken_so_far = block.text
+                # Add assistant message with tool calls to history
+                self.history.append({
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            }
+                        }
+                        for tc in (msg.tool_calls or [])
+                    ]
+                })
 
-                    elif block.type == "tool_use":
-                        fn = TOOL_MAP.get(block.name)
-                        self.on_status(f"tool:{block.name}")
-                        try:
-                            result = fn(**block.input) if fn else f"Инструмент '{block.name}' не найден."
-                            if isinstance(result, dict):
-                                result = json.dumps(result, ensure_ascii=False, indent=2)
-                        except Exception as e:
-                            result = f"Ошибка инструмента: {e}"
+                # Execute each tool and append results
+                for tc in (msg.tool_calls or []):
+                    fn = TOOL_MAP.get(tc.function.name)
+                    self.on_status(f"tool:{tc.function.name}")
+                    try:
+                        args = json.loads(tc.function.arguments)
+                        result = fn(**args) if fn else f"Tool '{tc.function.name}' not found."
+                        if isinstance(result, dict):
+                            result = json.dumps(result, ensure_ascii=False, indent=2)
+                    except Exception as e:
+                        result = f"Tool error: {e}"
 
-                        self.on_tool_use(block.name, str(result))
-                        tool_results.append({
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": str(result),
-                        })
-
-                self.history.append({"role": "assistant", "content": response.content})
-                self.history.append({"role": "user", "content": tool_results})
+                    self.on_tool_use(tc.function.name, str(result))
+                    self.history.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": str(result),
+                    })
 
                 self.on_status("thinking")
-                response = self.client.messages.create(
-                    model=CLAUDE_MODEL,
-                    max_tokens=1024,
-                    system=SYSTEM_PROMPT,
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "system", "content": SYSTEM_PROMPT}] + self.history,
                     tools=TOOLS,
-                    messages=self.history,
                 )
 
             # Extract final text
-            final_text = ""
-            for block in response.content:
-                if hasattr(block, 'text'):
-                    final_text += block.text
-
+            final_text = response.choices[0].message.content or "Done, sir."
             self.history.append({"role": "assistant", "content": final_text})
 
-            # Trim history to last 30 messages to avoid token overflow
+            # Trim history to last 30 messages
             if len(self.history) > 30:
                 self.history = self.history[-30:]
 
-            return final_text or "Готово, сэр."
+            return final_text
 
-        except anthropic.AuthenticationError:
-            return "Ошибка аутентификации. Проверьте API ключ в файле api_key.txt, сэр."
-        except anthropic.RateLimitError:
-            return "Превышен лимит запросов к API. Попробуйте через минуту, сэр."
         except Exception as e:
-            return f"Системная ошибка: {str(e)}"
+            return f"System error: {str(e)}"
 
     def reset_history(self):
         """Clear conversation history."""

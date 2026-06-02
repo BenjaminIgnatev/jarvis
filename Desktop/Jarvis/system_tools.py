@@ -465,9 +465,11 @@ def create_reminder(text: str, minutes: int) -> str:
 def get_weather(city: str = "Москва") -> str:
     """Получить текущую погоду в городе."""
     try:
+        from urllib.parse import quote
         import urllib.request, json
-        url = f"https://wttr.in/{city}?format=j1"
-        with urllib.request.urlopen(url, timeout=5) as r:
+        url = f"https://wttr.in/{quote(city)}?format=j1"
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
             data = json.loads(r.read().decode())
         cur = data['current_condition'][0]
         temp = cur['temp_C']

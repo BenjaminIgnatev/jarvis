@@ -1,10 +1,11 @@
 """
 J.A.R.V.I.S. Settings Dialog
-Tabbed settings window: Voice, API, Interface, About
+Tabbed settings window: Voice, Mic, Ollama, Interface
 """
 
 import json
 import tkinter as tk
+from pathlib import Path
 import tkinter.font as tkfont
 import tkinter.ttk as ttk
 from pathlib import Path
@@ -13,7 +14,8 @@ SETTINGS_FILE = Path(__file__).parent / "settings.json"
 
 # ─── Defaults (mirrors config.py) ────────────────────────────────────────────
 DEFAULTS = {
-    "api_key":              "",
+    "ollama_url":           "http://localhost:11434/v1",
+    "ollama_model":         "qwen2.5:7b",
     "tts_voice":            "en-GB-RyanNeural",
     "tts_pitch":            "-8Hz",
     "tts_rate":             "-4%",
@@ -24,22 +26,29 @@ DEFAULTS = {
     "recognition_language": "ru-RU",
     "response_language":    "english",
     "wake_words":           "джарвис, jarvis, жарвис",
-    "claude_model":         "claude-sonnet-4-6",
 }
 
 VOICES = [
-    ("en-GB-RyanNeural",   "Ryan  — British Male  (Movie Jarvis)"),
-    ("en-GB-OliverNeural", "Oliver — British Male"),
-    ("en-GB-ThomasNeural", "Thomas — British Male"),
-    ("en-US-GuyNeural",    "Guy    — American Male"),
-    ("en-US-DavisNeural",  "Davis  — American Male"),
-    ("ru-RU-DmitryNeural", "Dmitry — Russian Male"),
+    # ── Kokoro (fully offline, neural) ────────────────────────────────────────
+    ("bm_george",          "George — British Male   [Kokoro · Offline · Movie Jarvis]"),
+    ("bm_lewis",           "Lewis  — British Male   [Kokoro · Offline]"),
+    ("bm_daniel",          "Daniel — British Male   [Kokoro · Offline]"),
+    ("bm_fable",           "Fable  — British Male   [Kokoro · Offline]"),
+    ("bf_emma",            "Emma   — British Female [Kokoro · Offline]"),
+    ("am_adam",            "Adam   — American Male  [Kokoro · Offline]"),
+    # ── Edge TTS (online, Microsoft neural) ──────────────────────────────────
+    ("en-GB-RyanNeural",   "Ryan   — British Male   [Edge TTS · Online]"),
+    ("en-GB-OliverNeural", "Oliver — British Male   [Edge TTS · Online]"),
+    ("en-US-GuyNeural",    "Guy    — American Male  [Edge TTS · Online]"),
+    ("ru-RU-DmitryNeural", "Dmitry — Russian Male   [Edge TTS · Online]"),
 ]
 
 MODELS = [
-    "claude-sonnet-4-6",
-    "claude-opus-4-6",
-    "claude-haiku-4-5-20251001",
+    "qwen2.5:7b",
+    "qwen2.5:14b",
+    "llama3.1:8b",
+    "mistral:7b",
+    "gemma3:9b",
 ]
 
 REC_LANGS = [
@@ -58,10 +67,6 @@ def load_settings() -> dict:
             s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
         except Exception:
             pass
-    # also pull api_key from file if not in settings
-    key_file = Path(__file__).parent / "api_key.txt"
-    if not s["api_key"] and key_file.exists():
-        s["api_key"] = key_file.read_text().strip()
     return s
 
 
@@ -70,9 +75,6 @@ def save_settings(data: dict):
         json.dumps(data, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
-    # also keep api_key.txt in sync
-    if data.get("api_key"):
-        (Path(__file__).parent / "api_key.txt").write_text(data["api_key"])
 
 
 # ─── Apply to live config ─────────────────────────────────────────────────────
@@ -80,17 +82,17 @@ def save_settings(data: dict):
 def apply_to_config(data: dict):
     """Push saved settings into the running config module."""
     import config
-    config.ANTHROPIC_API_KEY    = data["api_key"]
-    config.TTS_VOICE            = data["tts_voice"]
-    config.TTS_PITCH            = data["tts_pitch"]
-    config.TTS_RATE             = data["tts_rate"]
-    config.TTS_VOLUME           = data["tts_volume"]
-    config.MIC_ENERGY_THRESHOLD = int(data["mic_energy_threshold"])
-    config.MIC_DYNAMIC_THRESHOLD= bool(data["mic_dynamic"])
-    config.MIC_PAUSE_THRESHOLD  = float(data["mic_pause"])
-    config.RECOGNITION_LANGUAGE = data["recognition_language"]
-    config.CLAUDE_MODEL         = data["claude_model"]
-    config.WAKE_WORDS           = [w.strip().lower() for w in data["wake_words"].split(",") if w.strip()]
+    config.OLLAMA_BASE_URL       = data.get("ollama_url", DEFAULTS["ollama_url"])
+    config.OLLAMA_MODEL          = data.get("ollama_model", DEFAULTS["ollama_model"])
+    config.TTS_VOICE             = data["tts_voice"]
+    config.TTS_PITCH             = data["tts_pitch"]
+    config.TTS_RATE              = data["tts_rate"]
+    config.TTS_VOLUME            = data["tts_volume"]
+    config.MIC_ENERGY_THRESHOLD  = int(data["mic_energy_threshold"])
+    config.MIC_DYNAMIC_THRESHOLD = bool(data["mic_dynamic"])
+    config.MIC_PAUSE_THRESHOLD   = float(data["mic_pause"])
+    config.RECOGNITION_LANGUAGE  = data["recognition_language"]
+    config.WAKE_WORDS            = [w.strip().lower() for w in data["wake_words"].split(",") if w.strip()]
 
     lang = data["response_language"]
     if lang == "russian":
@@ -149,7 +151,7 @@ class SettingsDialog(tk.Toplevel):
                  fg=self.ACCENT, bg=self.BG).pack(side=tk.LEFT)
         tk.Frame(self, bg=self.DIM, height=1).pack(fill=tk.X, padx=18, pady=6)
 
-        # Custom tab bar (tk buttons — works reliably on Windows)
+        # Custom tab bar
         self._tab_frames  = {}
         self._tab_buttons = {}
         self._active_tab  = None
@@ -164,7 +166,7 @@ class SettingsDialog(tk.Toplevel):
 
         self._tab_voice()
         self._tab_mic()
-        self._tab_api()
+        self._tab_ollama()
         self._tab_interface()
 
         # Footer buttons
@@ -195,7 +197,7 @@ class SettingsDialog(tk.Toplevel):
     def _tab_voice(self):
         f = self._frame("🔊 Voice")
 
-        self._label(f, "Voice engine (Edge TTS):")
+        self._label(f, "Voice  (Kokoro = offline · Edge TTS = online):")
         self._voice_var = tk.StringVar()
         for val, lbl in VOICES:
             rb = tk.Radiobutton(f, text=lbl, variable=self._voice_var, value=val,
@@ -224,6 +226,18 @@ class SettingsDialog(tk.Toplevel):
         self._vol_var = tk.StringVar()
         self._entry(row3, self._vol_var, width=10)
         self._label(row3, "  e.g. +5%, +20%", side=tk.LEFT, dim=True)
+
+        tk.Frame(f, bg=self.DIM, height=1).pack(fill=tk.X, padx=16, pady=10)
+
+        cache_row = tk.Frame(f, bg=self.BG2); cache_row.pack(fill=tk.X, padx=16, pady=2)
+        self._cache_lbl = tk.Label(cache_row, text=self._cache_info(),
+                                   font=self._fs, fg="#334466", bg=self.BG2)
+        self._cache_lbl.pack(side=tk.LEFT)
+        tk.Button(cache_row, text="Clear Cache", font=self._fs,
+                  fg=self.RED, bg=self.BG2,
+                  activebackground="#0d2a44", activeforeground=self.RED,
+                  relief=tk.FLAT, cursor="hand2", padx=8, pady=2,
+                  command=self._clear_cache).pack(side=tk.RIGHT)
 
     # ── Tab: Microphone ──────────────────────────────────────────────────────
 
@@ -278,41 +292,24 @@ class SettingsDialog(tk.Toplevel):
         self._entry(wake_row, self._wake_var, width=28)
         self._label(f, "Comma-separated: jarvis, джарвис, hey jarvis", dim=True, padx=22)
 
-    # ── Tab: API ─────────────────────────────────────────────────────────────
+    # ── Tab: Ollama ───────────────────────────────────────────────────────────
 
-    def _tab_api(self):
-        f = self._frame("🔑 API")
+    def _tab_ollama(self):
+        f = self._frame("🤖 Ollama")
 
-        self._label(f, "Anthropic API Key:")
-        key_row = tk.Frame(f, bg=self.BG2); key_row.pack(fill=tk.X, padx=16, pady=4)
-        self._key_var  = tk.StringVar()
-        self._key_show = tk.BooleanVar(value=False)
-        self._key_entry = tk.Entry(key_row, textvariable=self._key_var,
-                                   show="•", font=self._fn,
-                                   bg="#04101e", fg=self.FG,
-                                   insertbackground=self.ACCENT,
-                                   relief=tk.FLAT, highlightthickness=1,
-                                   highlightcolor=self.ACCENT,
-                                   highlightbackground=self.DIM,
-                                   width=44)
-        self._key_entry.pack(side=tk.LEFT, ipady=5, padx=(0, 6))
-
-        def toggle_show():
-            self._key_entry.config(show="" if self._key_show.get() else "•")
-        tk.Checkbutton(key_row, text="Show", variable=self._key_show,
-                       command=toggle_show, font=self._fs,
-                       fg=self.FG, bg=self.BG2, selectcolor=self.DIM,
-                       activebackground=self.BG2, cursor="hand2").pack(side=tk.LEFT)
-
-        self._label(f, "Get yours at: console.anthropic.com → API Keys", dim=True, padx=22)
+        self._label(f, "Ollama server URL:")
+        url_row = tk.Frame(f, bg=self.BG2); url_row.pack(fill=tk.X, padx=16, pady=4)
+        self._url_var = tk.StringVar()
+        self._entry(url_row, self._url_var, width=44)
+        self._label(f, "Default: http://localhost:11434/v1", dim=True, padx=22)
 
         tk.Frame(f, bg=self.DIM, height=1).pack(fill=tk.X, padx=16, pady=14)
 
-        self._label(f, "Claude Model:")
+        self._label(f, "Model:")
         model_row = tk.Frame(f, bg=self.BG2); model_row.pack(fill=tk.X, padx=16, pady=4)
         self._model_var = tk.StringVar()
         model_box = ttk.Combobox(model_row, textvariable=self._model_var,
-                                 values=MODELS, state="readonly",
+                                 values=MODELS, state="normal",
                                  font=self._fn, width=38)
         model_box.pack(side=tk.LEFT)
         style = ttk.Style()
@@ -320,9 +317,14 @@ class SettingsDialog(tk.Toplevel):
                         background=self.BG2, foreground=self.FG,
                         selectbackground=self.DIM)
 
-        self._label(f, "claude-sonnet-4-6 — best balance of speed & quality (recommended)", dim=True, padx=22)
-        self._label(f, "claude-opus-4-6   — highest quality, slower", dim=True, padx=22)
-        self._label(f, "claude-haiku-4-5  — fastest, simpler responses", dim=True, padx=22)
+        self._label(f, "qwen2.5:7b  — best tool calling + Russian (recommended)", dim=True, padx=22)
+        self._label(f, "qwen2.5:14b — higher quality, needs more VRAM", dim=True, padx=22)
+        self._label(f, "llama3.1:8b — good tool calling, English-focused", dim=True, padx=22)
+        self._label(f, "mistral:7b  — fast, decent tool calling", dim=True, padx=22)
+
+        tk.Frame(f, bg=self.DIM, height=1).pack(fill=tk.X, padx=16, pady=14)
+
+        self._label(f, "Install Ollama: ollama.com  →  ollama pull qwen2.5:7b", dim=True, padx=16)
 
     # ── Tab: Interface ───────────────────────────────────────────────────────
 
@@ -331,9 +333,9 @@ class SettingsDialog(tk.Toplevel):
 
         self._label(f, "Jarvis response language:")
         self._lang_var = tk.StringVar()
-        for val, lbl, hint in [
-            ("english", "English  (as in the movie — British accent)", ""),
-            ("russian", "Russian  (responds in Russian)", ""),
+        for val, lbl in [
+            ("english", "English  (as in the movie — British accent)"),
+            ("russian", "Russian  (responds in Russian)"),
         ]:
             row = tk.Frame(f, bg=self.BG2); row.pack(fill=tk.X, padx=16, pady=2)
             tk.Radiobutton(row, text=lbl, variable=self._lang_var, value=val,
@@ -355,8 +357,8 @@ class SettingsDialog(tk.Toplevel):
 
         self._label(f, "About:")
         for line in [
-            "J.A.R.V.I.S. v2.0  —  Stark Industries AI",
-            "Python 3.11  ·  Claude Sonnet 4.6  ·  Edge TTS",
+            "J.A.R.V.I.S. v3.0  —  Stark Industries AI",
+            "Python 3.11  ·  Ollama  ·  Edge TTS",
             "Built with Claude Code  ·  Anthropic",
         ]:
             self._label(f, line, dim=True, padx=22)
@@ -412,6 +414,25 @@ class SettingsDialog(tk.Toplevel):
         e.pack(side=tk.LEFT, ipady=4)
         return e
 
+    def _cache_info(self) -> str:
+        cache_dir = Path(__file__).parent / "tts_cache"
+        if not cache_dir.exists():
+            return "TTS cache: empty"
+        files = list(cache_dir.glob("*.mp3"))
+        size  = sum(f.stat().st_size for f in files) // 1024
+        return f"TTS cache: {len(files)} files · {size} KB"
+
+    def _clear_cache(self):
+        cache_dir = Path(__file__).parent / "tts_cache"
+        deleted = 0
+        for f in cache_dir.glob("*.mp3"):
+            try:
+                f.unlink()
+                deleted += 1
+            except Exception:
+                pass
+        self._cache_lbl.config(text=self._cache_info())
+
     # ── Data ─────────────────────────────────────────────────────────────────
 
     def _load_into_widgets(self):
@@ -425,14 +446,15 @@ class SettingsDialog(tk.Toplevel):
         self._dynamic_var.set(bool(d["mic_dynamic"]))
         self._pause_var.set(str(d["mic_pause"]))
         self._wake_var.set(d["wake_words"])
-        self._key_var.set(d["api_key"])
-        self._model_var.set(d["claude_model"])
+        self._url_var.set(d.get("ollama_url", DEFAULTS["ollama_url"]))
+        self._model_var.set(d.get("ollama_model", DEFAULTS["ollama_model"]))
         self._lang_var.set(d["response_language"])
         self._reclang_var.set(d["recognition_language"])
 
     def _collect(self) -> dict:
         return {
-            "api_key":              self._key_var.get().strip(),
+            "ollama_url":           self._url_var.get().strip(),
+            "ollama_model":         self._model_var.get().strip(),
             "tts_voice":            self._voice_var.get(),
             "tts_pitch":            self._pitch_var.get().strip(),
             "tts_rate":             self._rate_var.get().strip(),
@@ -441,7 +463,6 @@ class SettingsDialog(tk.Toplevel):
             "mic_dynamic":          self._dynamic_var.get(),
             "mic_pause":            float(self._pause_var.get() or 0.6),
             "wake_words":           self._wake_var.get(),
-            "claude_model":         self._model_var.get(),
             "response_language":    self._lang_var.get(),
             "recognition_language": self._reclang_var.get(),
         }

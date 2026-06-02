@@ -84,6 +84,28 @@ class JarvisUI:
         except Exception:
             pass
 
+        # Dark title bar (Windows 10/11 DWM API)
+        try:
+            import ctypes, sys
+            if sys.platform == "win32":
+                r.update()
+                hwnd = ctypes.windll.user32.GetParent(r.winfo_id())
+                dwmapi = ctypes.WinDLL("dwmapi")
+                # Enable dark mode for title bar
+                dark = ctypes.c_int(1)
+                dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                # Caption (title bar background) color — #050d1a in BGR
+                caption_color = ctypes.c_int(0x1a0d05)
+                dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), ctypes.sizeof(caption_color))
+                # Caption text color — #00d4ff in BGR
+                text_color = ctypes.c_int(0xffd400)
+                dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_color), ctypes.sizeof(text_color))
+                # Border color — #004d80 in BGR
+                border_color = ctypes.c_int(0x804d00)
+                dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_color), ctypes.sizeof(border_color))
+        except Exception:
+            pass
+
         # Fonts
         self._f_title  = tkfont.Font(family="Consolas", size=13, weight="bold")
         self._f_status = tkfont.Font(family="Consolas", size=11, weight="bold")
@@ -202,6 +224,46 @@ class JarvisUI:
         r.bind("<Control-c>", lambda e: self._do_clear())
         r.bind("<Control-s>", lambda e: self._do_settings())
         r.focus_set()
+
+        # Dark title bar matching Jarvis theme (Windows 10/11)
+        r.update()
+        self._apply_dark_titlebar(r)
+
+    # ─── Dark title bar ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def _apply_dark_titlebar(root: tk.Tk):
+        """Apply dark title bar with Jarvis colours using Windows DWM API."""
+        try:
+            import ctypes
+            hwnd = root.winfo_id()
+            dwm  = ctypes.windll.dwmapi
+
+            def _colorref(hex_color: str) -> ctypes.c_int:
+                """Convert #RRGGBB to Windows COLORREF (0x00BBGGRR)."""
+                h = hex_color.lstrip('#')
+                r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+                return ctypes.c_int(b << 16 | g << 8 | r)
+
+            # Enable immersive dark mode (attribute 20 on Win11, 19 on Win10)
+            dark = ctypes.c_int(1)
+            if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4) != 0:
+                dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark), 4)
+
+            # Caption (title bar) background — deep navy #050d1a
+            caption_color = _colorref(BG_COLOR)
+            dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), 4)
+
+            # Caption text — cyan #00d4ff
+            text_color = _colorref(PRIMARY_COLOR)
+            dwm.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_color), 4)
+
+            # Border / accent — dark blue #004d80
+            border_color = _colorref(SECONDARY_COLOR)
+            dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_color), 4)
+
+        except Exception:
+            pass   # Silently ignore if DWM not available
 
     # ─── Dust particle data ───────────────────────────────────────────────────
 
